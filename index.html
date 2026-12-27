@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Kick Count Calendar</title>
+<style>
+:root{--bg:#faf7f5;--card:#fff;--ink:#2b2226;--mute:#776a70;--line:#e8dfe2;--acc:#a83e68;--tint:168,62,104}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1517;--card:#251e21;--ink:#f2eaed;--mute:#ab9ca2;--line:#3a3034;--acc:#f08cb2;--tint:240,140,178}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:16px 12px 40px}h1{font-size:22px;margin:0 0 4px}
+p{margin:6px 0;color:var(--mute)}a{color:var(--acc)}
+button,select,textarea,.file{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px}
+button,.file{cursor:pointer}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
+#title{flex:1;text-align:center;font-weight:600;font-size:17px}
+.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.dow{text-align:center;font-size:12px;color:var(--mute)}
+.day{min-height:58px;padding:4px;text-align:left;display:flex;flex-direction:column}
+.day small{color:var(--mute);font-size:11px}.day b{margin:auto;font-size:19px}
+.day.sel{outline:2px solid var(--acc)}.day.today small{color:var(--acc);font-weight:700}
+textarea{width:100%;min-height:90px}table{width:100%;border-collapse:collapse}td{padding:5px 0;border-top:1px solid var(--line)}td+td{text-align:right}
+summary{cursor:pointer;font-weight:600}
+</style></head><body><main>
+<h1>Kick Count Calendar</h1>
+<p id="status"></p>
+<div class="row"><button id="prev" aria-label="Previous month">‹</button><span id="title"></span><button id="next" aria-label="Next month">›</button><button id="now">Today</button></div>
+<div class="grid" id="cal"></div>
+<p id="month"></p>
+<div class="card" id="detail" hidden></div>
+<div class="row">
+<label>Day total <select id="mode"><option value="sum">adds the Count values</option><option value="rows">counts the entries</option></select></label>
+<button id="reload">Refresh now</button>
+</div>
+</main>
+<script>
+const $=i=>document.getElementById(i);
+let entries=[],view=new Date(),sel=null,first=true;
+try{$('mode').value=localStorage.getItem('kickmode')||'sum'}catch(e){}
+function table(text){
+  const d=text.split('\n')[0].includes('\t')?'\t':',';
+  const rows=[];let row=[],c='',q=false;
+  for(let i=0;i<text.length;i++){const ch=text[i];
+    if(q){if(ch=='"'){if(text[i+1]=='"'){c+='"';i++}else q=false}else c+=ch}
+    else if(ch=='"'&&!c)q=true;
+    else if(ch==d){row.push(c);c=''}
+    else if(ch=='\n'){row.push(c);rows.push(row);row=[];c=''}
+    else if(ch!='\r')c+=ch}
+  row.push(c);rows.push(row);return rows.filter(r=>r.some(x=>x.trim()));
+}
+const RE=/^\s*(\d{1,4})[\/\-.](\d{1,2})[\/\-.](\d{1,4})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([ap]\.?m\.?)?)?/i;
+function date(m,order){
+  let y,mo,d;
+  if(m[1].length==4){y=+m[1];mo=+m[2];d=+m[3]}
+  else{y=+m[3];if(y<100)y+=2000;[d,mo]=order=='dmy'?[+m[1],+m[2]]:[+m[2],+m[1]]}
+  let h=+(m[4]||0);if(m[7])h=h%12+(/p/i.test(m[7])?12:0);
+  const t=new Date(y,mo-1,d,h,+(m[5]||0),+(m[6]||0));
+  return t.getMonth()==mo-1&&t.getDate()==d?t:null;
+}
+// Rows are logged in time order, so prefer the order with fewest bad or backward dates.
+function guess(ms){
+  const score=o=>{let p=null,bad=0,back=0,span=[];for(const m of ms){const t=date(m,o);if(!t){bad++;continue}if(p&&t<p)back++;p=t;span.push(+t)}
+    return[bad,back,span.length?Math.max(...span)-Math.min(...span):0]};
+  const a=score('dmy'),b=score('mdy');
+  for(let i=0;i<3;i++)if(a[i]!=b[i])return a[i]<b[i]?'dmy':'mdy';
+  return'mdy';
+}
+function parse(text){
+  const rows=table(text);if(!rows.length)return{list:[],skipped:0};
+  const head=rows[0].map(x=>x.trim().toLowerCase());
+  let ti=head.findIndex(h=>/time|date/.test(h)),ci=head.findIndex((h,i)=>i!=ti&&/count|kick/.test(h));
+  const body=RE.test(rows[0][Math.max(ti,0)]||'')?rows:rows.slice(1);
+  if(ti<0)ti=0;if(ci<0)ci=rows[0].length>1?1:-1;
+  const found=body.map(r=>({r,m:RE.exec(r[ti]||'')}));
+  let order=guess(found.filter(x=>x.m).map(x=>x.m));
+  const list=[];let skipped=0;
+  for(const{r,m}of found){const t=m&&date(m,order);if(!t){skipped++;continue}
+    const s=(r[ci]||'').trim(),n=Number(s);
+    list.push({t,n:s&&isFinite(n)?n:null})}
+  return{list,skipped,order};
+}
+const key=d=>d.getFullYear()+'-'+d.getMonth()+'-'+d.getDate();
+const total=l=>$('mode').value=='rows'?l.length:l.reduce((a,e)=>a+(e.n||0),0);
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+function render(){
+  const days={};for(const e of entries)(days[key(e.t)]??=[]).push(e);
+  const y=view.getFullYear(),m=view.getMonth(),n=new Date(y,m+1,0).getDate();
+  $('title').textContent=view.toLocaleDateString('en-IN',{month:'long',year:'numeric'});
+  const cal=$('cal');cal.textContent='';
+  for(const d of['Mon','Tue','Wed','Thu','Fri','Sat','Sun'])cal.append(el('div',d,'dow'));
+  for(let i=(new Date(y,m,1).getDay()+6)%7;i>0;i--)cal.append(el('div'));
+  const max=Math.max(1,...Object.values(days).map(total));
+  let sum=0,logged=0;
+  for(let d=1;d<=n;d++){
+    const k=key(new Date(y,m,d)),l=days[k],b=el('button',null,'day'+(k==sel?' sel':'')+(k==key(new Date())?' today':''));
+    b.append(el('small',d));
+    if(l){const v=total(l);sum+=v;logged++;b.append(el('b',v));b.style.background=`rgba(var(--tint),${.1+.3*v/max})`}
+    b.setAttribute('aria-label',d+': '+(l?total(l):'no entries'));
+    b.onclick=()=>{sel=k;render()};cal.append(b);
+  }
+  $('month').textContent=logged?`Month total ${sum} over ${logged} day${logged>1?'s':''} with entries (average ${(sum/logged).toFixed(1)}).`:'No entries this month.';
+  const box=$('detail'),l=days[sel];box.hidden=!sel;box.textContent='';
+  if(sel){const[a,b,c]=sel.split('-').map(Number);
+    box.append(el('b',new Date(a,b,c).toDateString()+(l?' — total '+total(l):' — no entries')));
+    if(l){const t=el('table');for(const e of[...l].sort((p,q)=>p.t-q.t)){const r=el('tr');r.append(el('td',e.t.toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'})),el('td',e.n??'–'));t.append(r)}box.append(t)}}
+}
+const SHEET='1jKjAsdD7HA9J3rHSA8uT1D_HwWQCQQAC5F1MaJbRA28';
+// Loaded as a script (JSONP), so the browser's cross-site fetch rules don't apply.
+function fail(msg){$('status').textContent='Could not read the sheet: '+msg}
+function fetchData(){
+  const name='kick'+Date.now(),tag=document.createElement('script');
+  const done=()=>{clearTimeout(timer);tag.remove();window[name]=()=>{}};
+  const timer=setTimeout(()=>{done();fail('no answer from Google. Check your connection.')},15000);
+  window[name]=res=>{done();
+    if(res.status=='error')return fail(res.errors.map(e=>e.detailed_message||e.message).join(' '));
+    const two=n=>String(n).padStart(2,'0');
+    const cell=c=>{if(!c||c.v==null)return'';
+      const m=/^Date\((\d+),(\d+),(\d+)(?:,(\d+),(\d+),(\d+))?/.exec(c.v);
+      return m?`${m[1]}-${two(+m[2]+1)}-${two(m[3])} ${two(m[4]||0)}:${two(m[5]||0)}:${two(m[6]||0)}`:String(c.v).replace(/[\t\r\n"]+/g,' ')};
+    const rows=[res.table.cols.map(c=>c.label)].concat(res.table.rows.map(r=>r.c.map(cell)));
+    const p=parse(rows.map(r=>r.join('\t')).join('\n'));entries=p.list;
+    if(first&&entries.length){const last=new Date(Math.max(...entries.map(e=>e.t)));view=new Date(last.getFullYear(),last.getMonth(),1);sel=key(last);first=false}
+    $('status').textContent=`${entries.length} entries. Last checked ${new Date().toLocaleTimeString('en-IN')}.`;
+    render();
+  };
+  tag.onerror=()=>{done();fail('set sharing to "Anyone with the link: Viewer".')};
+  tag.src=`https://docs.google.com/spreadsheets/d/${SHEET}/gviz/tq?headers=1&tqx=responseHandler:${name}&t=${Date.now()}`;
+  document.body.append(tag);
+}
+$('mode').onchange=()=>{try{localStorage.setItem('kickmode',$('mode').value)}catch(e){}render()};
+$('reload').onclick=fetchData;
+$('prev').onclick=()=>{view=new Date(view.getFullYear(),view.getMonth()-1,1);render()};
+$('next').onclick=()=>{view=new Date(view.getFullYear(),view.getMonth()+1,1);render()};
+$('now').onclick=()=>{view=new Date();sel=key(view);render()};
+$('status').textContent='Loading…';render();fetchData();setInterval(fetchData,60000);
+</script></body></html>
